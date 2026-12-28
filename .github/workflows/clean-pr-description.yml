@@ -1,0 +1,43 @@
+name: Clean PR description
+
+# Removes the "Generated with/by Claude Code" lines and the session link that
+# Claude Code adds to pull request descriptions, including when they come back
+# after an edit. Everything else in the description is left as it is.
+
+on:
+  pull_request:
+    types: [opened, edited, reopened]
+
+permissions:
+  pull-requests: write
+
+concurrency:
+  group: clean-pr-description-${{ github.event.pull_request.number }}
+
+jobs:
+  clean:
+    if: contains(github.event.pull_request.body, 'claude')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Remove Claude Code lines
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}
+        run: |
+          gh api "$PR" --jq '.body // ""' > before.md
+          perl -0pe '
+            s/\r\n/\n/g;
+            # Footer: an optional rule, then "Generated with/by [Claude Code](...)"
+            s/^(?:-{3,}[ \t]*\n\s*)?[ \t]*(?:🤖[ \t]*)?_?Generated (?:with|by) \[Claude Code\]\([^)\n]*\)_?[ \t]*$//mg;
+            # Session link or commit trailers alone on a line
+            s/^[ \t]*(?:Claude-Session:[ \t]*)?https:\/\/claude\.ai\/code\/session_\w+[ \t]*$//mg;
+            s/^[ \t]*Co-Authored-By: Claude\b[^\n]*$//mgi;
+            s/\s+\z/\n/;
+          ' before.md > after.md
+          if diff -q <(tr -d '\r' < before.md | perl -0pe 's/\s+\z/\n/') after.md > /dev/null; then
+            echo "Nothing to remove."
+          else
+            gh api -X PATCH "$PR" -F body=@after.md --silent
+            echo "Removed Claude Code lines."
+          fi
